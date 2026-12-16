@@ -181,3 +181,15 @@ button:disabled { background: #444a6b; opacity: 0.6; }
   max-width: 320px;
 }
 .box p { font-size: 1.2rem; margin: 0 0 6px; }
+.stars { font-size: 2rem; color: #ffe066; letter-spacing: 4px; }
+.menu small { display: block; font-size: 0.9rem; color: #ffe066; }
+
+/* Bonbons : objectifs et bonbons spéciaux */
+.goals { text-align: center; font-size: 0.95rem; margin: -4px 0 8px; }
+.cell i.sp-h { background-image: repeating-linear-gradient(0deg, rgba(255,255,255,0.7) 0 5px, transparent 5px 10px); }
+.cell i.sp-v { background-image: repeating-linear-gradient(90deg, rgba(255,255,255,0.7) 0 5px, transparent 5px 10px); }
+.cell i.sp-w { border-radius: 22%; box-shadow: inset 0 0 0 4px #fff; }
+.cell i.sp-b {
+  background-color: transparent;
+  background-image: conic-gradient(#ff5c7a, #ffb347, #ffe066, #7bd389, #5ac8fa, #b388ff, #ff5c7a);
+}

@@ -10,8 +10,18 @@ const GAMES = {
 };
 
 // Un tableau de niveaux par jeu : ajouter des niveaux = ajouter des objets ici.
+// Bonbons : goals = objectifs du niveau (score, ou nombre de bonbons d'une couleur).
 const LEVELS = {
-  candy: [{ size: 6, colors: 4, target: 300, moves: 20 }],
+  candy: [
+    { size: 7, colors: 4, moves: 20, goals: [{ t: 'score', n: 500 }] },
+    { size: 7, colors: 4, moves: 20, goals: [{ t: 'col', c: 0, n: 15 }] },
+    { size: 7, colors: 5, moves: 22, goals: [{ t: 'col', c: 1, n: 20 }, { t: 'col', c: 2, n: 20 }] },
+    { size: 8, colors: 5, moves: 24, goals: [{ t: 'score', n: 1200 }] },
+    { size: 8, colors: 5, moves: 24, goals: [{ t: 'col', c: 3, n: 25 }, { t: 'col', c: 4, n: 20 }] },
+    { size: 8, colors: 5, moves: 22, goals: [{ t: 'score', n: 1500 }, { t: 'col', c: 0, n: 20 }] },
+    { size: 8, colors: 6, moves: 26, goals: [{ t: 'col', c: 5, n: 30 }, { t: 'score', n: 1800 }] },
+    { size: 8, colors: 6, moves: 25, goals: [{ t: 'col', c: 2, n: 35 }, { t: 'col', c: 4, n: 30 }] },
+  ],
   block: [{ pieces: 3, target: 6 }],
   bubble: [{ cols: 8, rows: 4, colors: 4, shots: 25 }],
   tri: [{ cols: 6, colors: 4, cap: 4 }],
@@ -19,7 +29,8 @@ const LEVELS = {
 };
 
 const SAVE_KEY = 'jeux-maman-v1';
-let save = JSON.parse(localStorage.getItem(SAVE_KEY) || '{"unlocked":{}}');
+let save = JSON.parse(localStorage.getItem(SAVE_KEY) || '{"unlocked":{},"stars":{}}');
+save.stars = save.stars || {};
 
 const $app = document.getElementById('app');
 let cleanups = [];
@@ -42,10 +53,13 @@ function showMenu() {
 function showLevels(g) {
   leaveGame();
   const unlocked = save.unlocked[g] || 1;
+  const stars = (save.stars[g] || {});
   $app.innerHTML = `<div class="top"><button class="back">←</button><h2>${GAMES[g].emoji} ${GAMES[g].name}</h2></div>
     <div class="menu">${LEVELS[g].map((_, i) => {
       const n = i + 1;
-      return `<button class="card" data-n="${n}" ${n > unlocked ? 'disabled' : ''}>Niveau ${n}</button>`;
+      const st = stars[n] || 0;
+      return `<button class="card" data-n="${n}" ${n > unlocked ? 'disabled' : ''}>
+        Niveau ${n}<small>${n > unlocked ? '🔒' : '★'.repeat(st) + '☆'.repeat(3 - st)}</small></button>`;
     }).join('')}</div>`;
   $app.querySelector('.back').onclick = showMenu;
   $app.querySelectorAll('[data-n]').forEach(b => b.onclick = () => startLevel(g, +b.dataset.n));
@@ -59,14 +73,16 @@ function startLevel(g, n) {
     <div id="over" class="overlay hidden"></div>`;
   $app.querySelector('.back').onclick = () => showLevels(g);
   const board = $app.querySelector('#board');
-  const end = (won, text) => endLevel(g, n, won, text);
+  const end = (won, text, stars) => endLevel(g, n, won, text, stars);
   GAME_FN[g](LEVELS[g][n - 1], board, end);
 }
 
-function endLevel(g, n, won, text) {
+function endLevel(g, n, won, text, stars = 0) {
   leaveGame();
   if (won) {
     save.unlocked[g] = Math.max(save.unlocked[g] || 1, n + 1);
+    save.stars[g] = save.stars[g] || {};
+    save.stars[g][n] = Math.max(save.stars[g][n] || 0, stars);
     localStorage.setItem(SAVE_KEY, JSON.stringify(save));
   }
   const o = $app.querySelector('#over');
@@ -74,6 +90,7 @@ function endLevel(g, n, won, text) {
   o.classList.remove('hidden');
   o.innerHTML = `<div class="box">
       <p>${won ? '🎉 Bravo !' : 'Perdu…'}<br>${text}</p>
+      ${won ? `<div class="stars">${'★'.repeat(stars)}${'☆'.repeat(3 - stars)}</div>` : ''}
       ${won && LEVELS[g][n] ? '<button id="nx">Niveau suivant</button>' : ''}
       <button id="re">Rejouer</button>
       <button id="mn">Menu</button>
@@ -85,12 +102,17 @@ function endLevel(g, n, won, text) {
 }
 
 // ===== Jeu 1 : Bonbons (style Candy Crush) =====
+// Une case contient { c: couleur, t: type spécial ou null }
+// Types : 'h' rayure horizontale (vide sa ligne), 'v' rayure verticale (vide sa colonne),
+//         'w' bonbon emballé (explose en 3x3), 'b' bombe colorée (supprime une couleur)
 function candy(cfg, board, end) {
   const S = cfg.size;
   let score = 0, moves = cfg.moves, sel = null, over = false;
+  const goalProg = cfg.goals.map(() => 0);
   const rnd = () => Math.floor(Math.random() * cfg.colors);
+  const inb = (r, c) => r >= 0 && c >= 0 && r < S && c < S;
 
-  // Grille initiale sans alignement de 3
+  // Plateau initial sans alignement
   const g = [];
   for (let r = 0; r < S; r++) {
     g.push([]);
@@ -98,53 +120,228 @@ function candy(cfg, board, end) {
       let v;
       do {
         v = rnd();
-      } while ((c > 1 && g[r][c - 1] === v && g[r][c - 2] === v) ||
-               (r > 1 && g[r - 1][c] === v && g[r - 2][c] === v));
-      g[r].push(v);
+      } while ((c > 1 && g[r][c - 1].c === v && g[r][c - 2].c === v) ||
+               (r > 1 && g[r - 1][c].c === v && g[r - 2][c].c === v));
+      g[r].push({ c: v, t: null });
     }
   }
 
-  function matches() {
-    const hit = new Set();
+  // Alignements de 3 ou plus, horizontaux et verticaux
+  function findRuns() {
+    const runs = [];
+    for (let r = 0; r < S; r++) {
+      let c = 0;
+      while (c < S) {
+        let e = c;
+        while (e + 1 < S && g[r][e + 1].c === g[r][c].c) e++;
+        if (e - c + 1 >= 3) {
+          const cells = [];
+          for (let k = c; k <= e; k++) cells.push([r, k]);
+          runs.push({ cells, dir: 'h' });
+        }
+        c = e + 1;
+      }
+    }
+    for (let c = 0; c < S; c++) {
+      let r = 0;
+      while (r < S) {
+        let e = r;
+        while (e + 1 < S && g[e + 1][c].c === g[r][c].c) e++;
+        if (e - r + 1 >= 3) {
+          const cells = [];
+          for (let k = r; k <= e; k++) cells.push([k, c]);
+          runs.push({ cells, dir: 'v' });
+        }
+        r = e + 1;
+      }
+    }
+    return runs;
+  }
+
+  // Un coup (échange) est valide s'il crée un alignement ou s'il bouge un spécial
+  function isValid(a, b, r, c) {
+    const x = g[a][b], y = g[r][c];
+    g[a][b] = y; g[r][c] = x;
+    const ok = findRuns().length > 0 || !!(x.t || y.t);
+    g[a][b] = x; g[r][c] = y;
+    return ok;
+  }
+
+  function hasMove() {
     for (let r = 0; r < S; r++) for (let c = 0; c < S; c++) {
-      const v = g[r][c];
-      if (v == null) continue;
-      if (c <= S - 3 && g[r][c + 1] === v && g[r][c + 2] === v) {
-        hit.add(r + ',' + c); hit.add(r + ',' + (c + 1)); hit.add(r + ',' + (c + 2));
-      }
-      if (r <= S - 3 && g[r + 1][c] === v && g[r + 2][c] === v) {
-        hit.add(r + ',' + c); hit.add((r + 1) + ',' + c); hit.add((r + 2) + ',' + c);
-      }
+      if (c + 1 < S && isValid(r, c, r, c + 1)) return true;
+      if (r + 1 < S && isValid(r, c, r + 1, c)) return true;
     }
-    return hit;
+    return false;
   }
 
-  function resolve() {
-    let chain = 0;
+  // Mélange le plateau si aucun coup n'est possible
+  function reshuffle() {
+    const all = [];
+    g.forEach(row => row.forEach(x => all.push(x)));
+    for (let tries = 0; tries < 300; tries++) {
+      all.sort(() => Math.random() - 0.5);
+      let k = 0;
+      for (let r = 0; r < S; r++) for (let c = 0; c < S; c++) g[r][c] = all[k++];
+      if (!findRuns().length && hasMove()) return;
+    }
+  }
+
+  // Résout les alignements et les spéciaux, puis fait tomber les bonbons
+  function resolve(swapped) {
+    // couleur visée par une bombe échangée : celle de l'autre bonbon, -1 = tout le plateau
+    let bombColor = null;
+    if (swapped) {
+      const P = g[swapped[0][0]][swapped[0][1]], Q = g[swapped[1][0]][swapped[1][1]];
+      if (P.t === 'b' && Q.t === 'b') bombColor = -1;
+      else if (P.t === 'b') bombColor = Q.c;
+      else if (Q.t === 'b') bombColor = P.c;
+    }
+
+    let first = true, chain = 0;
+    let sw = swapped;
     while (true) {
-      const hit = matches();
-      if (!hit.size) break;
+      const runs = findRuns();
+      const swSpecial = sw && sw.some(([r, c]) => g[r][c].t);
+      if (!runs.length && !swSpecial) break;
       chain++;
-      hit.forEach(k => {
-        const [r, c] = k.split(',').map(Number);
-        g[r][c] = null;
-        score += 10 * chain;
+      if (chain > 60) break;
+
+      const clear = new Map();          // cases à vider
+      const spots = new Map();          // cases où un nouveau spécial apparaît
+      const key = (r, c) => r * S + c;
+
+      // 1) alignements -> cases à vider
+      runs.forEach(run => run.cells.forEach(([r, c]) => clear.set(key(r, c), [r, c])));
+
+      // 2) création de spéciaux, seulement sur le coup joué par le joueur
+      if (first && sw) {
+        const inSwap = (r, c) => sw.some(([a, b]) => a === r && b === c);
+        // intersection horizontale + verticale -> bonbon emballé
+        const hRuns = runs.filter(x => x.dir === 'h' && x.cells.length >= 3);
+        const vRuns = runs.filter(x => x.dir === 'v' && x.cells.length >= 3);
+        const crossed = [];
+        hRuns.forEach(h => vRuns.forEach(v => {
+          const cell = h.cells.find(([r, c]) => v.cells.some(([a, b]) => a === r && b === c));
+          if (cell) crossed.push(cell);
+        }));
+        crossed.forEach(cell => spots.set(key(cell[0], cell[1]), 'w'));
+
+        runs.forEach(run => {
+          const n = run.cells.length;
+          if (n < 4) return;
+          let spot = run.cells.find(([r, c]) => inSwap(r, c)) || run.cells[Math.floor(n / 2)];
+          if (spots.has(key(spot[0], spot[1]))) return;
+          let t;
+          if (n >= 5) t = 'b';
+          else t = run.dir === 'h' ? 'v' : 'h'; // 4 alignés -> rayure perpendiculaire
+          spots.set(key(spot[0], spot[1]), t);
+        });
+      }
+
+      // 3) effets des spéciaux (ceux échangés ou emportés par un alignement)
+      const queue = [];
+      clear.forEach(([r, c]) => { if (g[r][c].t) queue.push([r, c]); });
+      if (sw) sw.forEach(([r, c]) => {
+        if (g[r][c].t && !clear.has(key(r, c))) { clear.set(key(r, c), [r, c]); queue.push([r, c]); }
       });
-      // gravité + nouvelles pièces
+      const done = new Set();
+      for (let qi = 0; qi < queue.length; qi++) {
+        const [r, c] = queue[qi];
+        const k = key(r, c);
+        if (done.has(k)) continue;
+        done.add(k);
+        const sp = g[r][c];
+        const effect = [];
+        if (sp.t === 'h') for (let cc = 0; cc < S; cc++) effect.push([r, cc]);
+        if (sp.t === 'v') for (let rr = 0; rr < S; rr++) effect.push([rr, c]);
+        if (sp.t === 'w') for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) effect.push([r + dr, c + dc]);
+        if (sp.t === 'b') {
+          const col = bombColor !== null ? bombColor : rnd();
+          for (let a = 0; a < S; a++) for (let b = 0; b < S; b++) {
+            if (col < 0 || g[a][b].c === col) effect.push([a, b]);
+          }
+        }
+        effect.forEach(([a, b]) => {
+          if (!inb(a, b)) return;
+          const kk = key(a, b);
+          if (!clear.has(kk)) {
+            clear.set(kk, [a, b]);
+            if (g[a][b].t) queue.push([a, b]);
+          }
+        });
+      }
+
+      // 4) les cases qui deviennent des spéciaux ne sont pas vidées
+      spots.forEach((t, k) => clear.delete(k));
+
+      // 5) score et objectifs
+      clear.forEach(([r, c]) => {
+        score += 10;
+        cfg.goals.forEach((go, i) => { if (go.t === 'col' && go.c === g[r][c].c) goalProg[i]++; });
+      });
+      clear.forEach(([r, c]) => g[r][c] = null);
+      spots.forEach((t, k) => {
+        const r = Math.floor(k / S), c = k % S;
+        g[r][c] = { c: g[r][c].c, t };
+        score += 20;
+      });
+
+      // 6) gravité + nouveaux bonbons
       for (let c = 0; c < S; c++) {
         const col = [];
-        for (let r = S - 1; r >= 0; r--) if (g[r][c] != null) col.push(g[r][c]);
-        for (let r = S - 1; r >= 0; r--) g[r][c] = col.length ? col.shift() : rnd();
+        for (let r = S - 1; r >= 0; r--) if (g[r][c]) col.push(g[r][c]);
+        for (let r = S - 1; r >= 0; r--) g[r][c] = col.length ? col.shift() : { c: rnd(), t: null };
       }
+
+      first = false;
+      sw = null;
     }
+  }
+
+  function trySwap(a, b, r, c) {
+    if (!isValid(a, b, r, c)) return false;
+    const x = g[a][b], y = g[r][c];
+    g[a][b] = y; g[r][c] = x;
+    moves--;
+    resolve([[a, b], [r, c]]);
+    return true;
+  }
+
+  function endCheck() {
+    const done = cfg.goals.every((go, i) => go.t === 'score' ? score >= go.n : goalProg[i] >= go.n);
+    if (done) {
+      over = true;
+      const stars = moves >= cfg.moves * 0.4 ? 3 : moves > 0 ? 2 : 1;
+      end(true, `Score : ${score}`, stars);
+      return true;
+    }
+    if (moves <= 0) {
+      over = true;
+      end(false, `Score : ${score}`, 0);
+      return true;
+    }
+    if (!hasMove()) reshuffle();
+    return false;
+  }
+
+  function goalText() {
+    return cfg.goals.map((go, i) => go.t === 'score'
+      ? `Score ${Math.min(score, go.n)}/${go.n}`
+      : `<span style="color:${COLORS[go.c]}">●</span> ${Math.min(goalProg[i], go.n)}/${go.n}`
+    ).join(' · ');
   }
 
   function draw() {
-    board.innerHTML = `<div class="info">Score ${score}/${cfg.target} · Coups ${moves}</div>
+    board.innerHTML = `<div class="info">Coups ${moves}</div>
+      <div class="goals">${goalText()}</div>
       <div class="cgrid" style="grid-template-columns:repeat(${S},1fr)">
-        ${g.map((row, r) => row.map((v, c) =>
-          `<div class="cell ${sel && sel[0] === r && sel[1] === c ? 'sel' : ''}" data-r="${r}" data-c="${c}">
-             <i style="background:${COLORS[v]}"></i></div>`).join('')).join('')}
+        ${g.map((row, r) => row.map((x, c) => {
+          const isSel = sel && sel[0] === r && sel[1] === c;
+          const style = x.t === 'b' ? '' : `background-color:${COLORS[x.c]}`;
+          return `<div class="cell ${isSel ? 'sel' : ''}" data-r="${r}" data-c="${c}">
+            <i class="${x.t ? 'sp-' + x.t : ''}" style="${style}"></i></div>`;
+        }).join('')).join('')}
       </div>`;
     board.querySelectorAll('.cell').forEach(d => d.onclick = () => tap(+d.dataset.r, +d.dataset.c));
   }
@@ -156,28 +353,17 @@ function candy(cfg, board, end) {
     if (a === r && b === c) { sel = null; draw(); return; }
     if (Math.abs(a - r) + Math.abs(b - c) === 1) {
       sel = null;
-      swap(a, b, r, c);
+      trySwap(a, b, r, c);
+      draw();
+      endCheck();
+      if (!over) draw();
     } else {
       sel = [r, c];
       draw();
     }
   }
 
-  function swap(a, b, r, c) {
-    [g[a][b], g[r][c]] = [g[r][c], g[a][b]];
-    if (!matches().size) {
-      // échange invalide : on annule
-      [g[a][b], g[r][c]] = [g[r][c], g[a][b]];
-      draw();
-      return;
-    }
-    moves--;
-    resolve();
-    draw();
-    if (score >= cfg.target) { over = true; end(true, `Score : ${score}`); }
-    else if (moves <= 0) { over = true; end(false, `Score : ${score}/${cfg.target}`); }
-  }
-
+  if (!hasMove()) reshuffle();
   draw();
 }
 
@@ -225,7 +411,6 @@ function block(cfg, board, end) {
     tray.splice(sel, 1);
     sel = -1;
 
-    // lignes et colonnes complètes
     const rows = [], cols = [];
     for (let r = 0; r < S; r++) if (grid[r].every(Boolean)) rows.push(r);
     for (let c = 0; c < S; c++) if (grid.every(row => row[c])) cols.push(c);
@@ -273,7 +458,7 @@ function block(cfg, board, end) {
 
 // ===== Jeu 3 : Bulles (style Bubble Witch) =====
 function bubble(cfg, board, end) {
-  const ROWS = 12;               // lignes de jeu (la ligne 11 doit rester libre)
+  const ROWS = 12;               // la ligne 11 doit rester libre
   const cw = Math.min(window.innerWidth - 24, 420);
   const s = cw / cfg.cols;
   const ch = s * 14;
@@ -300,14 +485,13 @@ function bubble(cfg, board, end) {
   function finish(won) {
     if (over) return;
     over = true;
-    end(won, `Score : ${score}`);
+    end(won, `Score : ${score}`, 0);
   }
 
   function land(r, c) {
     occ[r][c] = shot.color;
     shot = null;
 
-    // groupe de même couleur (3 ou plus)
     const color = occ[r][c];
     const grp = [[r, c]], seen = new Set([r + ',' + c]);
     for (let i = 0; i < grp.length; i++) {
@@ -323,7 +507,6 @@ function bubble(cfg, board, end) {
       popped = grp.length;
     }
 
-    // bulles non reliées au plafond : elles tombent
     const reach = new Set(), q = [];
     for (let c2 = 0; c2 < cfg.cols; c2++) if (occ[0][c2] != null) { q.push([0, c2]); reach.add('0,' + c2); }
     for (let i = 0; i < q.length; i++) {
@@ -341,7 +524,7 @@ function bubble(cfg, board, end) {
 
     const left = occ.flat().filter(v => v != null).length;
     if (left === 0) return finish(true);
-    if (occ[ROWS - 1].some(v => v != null) || (shots === 0)) return finish(false);
+    if (occ[ROWS - 1].some(v => v != null) || shots === 0) return finish(false);
   }
 
   function step() {
@@ -437,7 +620,7 @@ function tri(cfg, board, end) {
       moves++;
       sel = -1;
       draw();
-      if (solved()) { over = true; end(true, `En ${moves} coups`); }
+      if (solved()) { over = true; end(true, `En ${moves} coups`, 0); }
     } else {
       sel = cols[i].length ? i : -1;
       draw();
@@ -491,7 +674,7 @@ function cook(cfg, board, end) {
       prog++;
       if (prog === order.length) {
         served++;
-        if (served >= cfg.orders) { over = true; end(true, `${served} commandes servies`); return; }
+        if (served >= cfg.orders) { over = true; end(true, `${served} commandes servies`, 0); return; }
         newOrder();
       }
     } else {
@@ -503,7 +686,7 @@ function cook(cfg, board, end) {
   const id = setInterval(() => {
     if (over) return;
     left--;
-    if (left <= 0) { over = true; end(false, `${served}/${cfg.orders} commandes`); }
+    if (left <= 0) { over = true; end(false, `${served}/${cfg.orders} commandes`, 0); }
     else draw();
   }, 1000);
   onLeave(() => clearInterval(id));
